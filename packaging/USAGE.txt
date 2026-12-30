@@ -1,0 +1,42 @@
+CodexN for Linux x86_64
+
+Run the executable to open the app and add CodexN to your application menu.
+On first launch the app unpacks under your local data directory. Allow about
+2 GiB free for each version. The build targets Arch Linux desktops with GTK 3,
+NSS, ALSA and standard desktop libraries. It does not require root or FUSE.
+
+Settings and chats
+
+CodexN uses the existing ~/.codex directory and its config.toml. The desktop
+shares the standard Codex window profile. Exit any other Codex desktop version
+before starting CodexN. The launcher leaves open windows alone.
+
+New profiles use GPT-6.3 Astra with Persistent effort and GPT-6.1 Sol for
+reviews. Codex keeps your chosen language. Model access, Fast mode and remote features
+depend on your provider, account and workspace. Remote control on Linux is
+experimental. Use the same ChatGPT account and workspace on both devices.
+
+Subagents
+
+CodexN sets the concurrent subagent count to 4294967294. The client requires
+a positive number. This limit does not reserve memory or instruct the system
+to spawn agents. Available memory, provider limits and account quotas still
+apply. Concurrent tasks can spend your usage allowance quickly. To use a
+lower local cap, edit max_concurrent_threads_per_session in the installed
+defaults.toml and relaunch CodexN.
+
+Commands
+
+./codex-linux-universal-executable --verify
+Check the embedded archive against the SHA-256 digest included in this file.
+
+./codex-linux-universal-executable --diagnose
+Check the runtime files without opening the desktop.
+
+./codex-linux-universal-executable --install
+Add CodexN to your application menu without opening a window.
+
+This is a community modification. OpenAI did not sign the modified package.
+The upstream notices and community license are included with the installation.
+The Computer Use icon is the unmodified Adwaita Legacy computer.png by the
+GNOME Project, https://www.gnome.org, used under CC BY-SA 3.0.

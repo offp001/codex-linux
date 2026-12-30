@@ -1,0 +1,26 @@
+{
+  "enabled": [
+    "copilot-reasoning-effort",
+    "read-aloud",
+    "read-aloud-mcp",
+    "remote-control-ui",
+    "remote-mobile-control",
+    "computer-use-linux",
+    "frameless-titlebar",
+    "directory-only-working-tree-watch",
+    "node-repl-reaper",
+    "mcp-helper-reaper",
+    "preferred-editor-file-links",
+    "pet-overlay",
+    "persistent-status-panel",
+    "authored-message-visibility",
+    "project-task-sort",
+    "project-group-last-updated-sort",
+    "chronicle-skysight",
+    "record-and-replay",
+    "agent-workspace",
+    "automation-extensions",
+    "filesystem-root-follow-ups",
+    "persistent-picker"
+  ]
+}

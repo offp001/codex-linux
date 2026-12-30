@@ -1,0 +1,10 @@
+model = "gpt-6.3-astra"
+review_model = "gpt-6.1-sol"
+model_reasoning_effort = "persistent"
+
+[desktop]
+enabled-reasoning-efforts = ["low", "medium", "high", "xhigh", "ultra", "persistent"]
+
+[agents]
+# Positive integer. Leave one slot for the parent in the desktop session.
+max_concurrent_threads_per_session = 4294967294

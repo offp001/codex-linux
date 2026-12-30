@@ -1,0 +1,342 @@
+# Experimental Remote Mobile Control
+
+This feature is disabled by default. OpenAI currently documents Remote hosts on
+macOS and Windows, with control from ChatGPT on iOS or Android and, when the
+rollout is available, from another Mac or Windows device. This feature adapts
+the upstream host and outbound-control flows for experimental Linux use; it
+does not make Linux an officially supported Remote host.
+
+See the [official Remote documentation](https://learn.chatgpt.com/docs/remote-connections)
+for account, workspace, mobile app, and rollout requirements.
+
+Enable it by adding the feature id to `linux-features/features.json` before
+building:
+
+```json
+{
+  "enabled": [
+    "remote-mobile-control"
+  ]
+}
+```
+
+For the Nix flake build, use the declarative app variant instead because the
+git-ignored `features.json` file is not part of the flake source:
+
+```bash
+nix run .#codex-desktop-remote-mobile-control
+```
+
+Feature-specific Nix outputs are additive. To combine this feature with the
+Computer Use UI opt-in:
+
+```bash
+nix run .#codex-desktop-computer-use-ui-remote-mobile-control
+```
+
+## Gentoo local ebuild
+
+Gentoo accepts this feature in the generated local ebuild after it is explicitly
+listed in `linux-features/features.json`. Use the existing `make bootstrap-native`
+or `make install-native` workflow; `make gentoo` generates the package without
+installing it after the app has been built. The feature remains disabled by
+default.
+
+The device-key store needs `flock`, supplied by the feature's
+`sys-apps/util-linux` runtime dependency. The cold-start hook is a declarative
+resource, so Gentoo validates its presence and executable mode and preserves
+that mode in the packaged payload. The feature adds no bootstrap or Portage
+build/merge dependency. Portage continues to own native updates with
+`PACKAGE_WITH_UPDATER=0`.
+
+This ebuild uses the existing Desktop-owned app-server path and does not install
+or enable an OpenRC or systemd remote-control service. Package builds have been
+audited on amd64 OpenRC; phone pairing and account-side enrollment still require
+separate runtime validation. Gentoo ARM64 and systemd runtime environments have
+not been tested.
+
+What it changes:
+
+- Replaces the upstream native `remote-control-device-key.node` addon with a
+  Linux JavaScript ECDSA P-256 key store. The upstream device-key provider
+  still serializes and validates every signing payload; only its addon is
+  swapped.
+- Adds the bare `Remote-control client key material missing` 403 detail to the
+  upstream re-enrollment predicate, which only recognizes the prefixed form.
+- Lets the remote-control Connections UI render on Linux when upstream marks
+  the feature unavailable or withholds the remote-control visibility rollout.
+- Keeps the `Control other devices` settings tab, its panels, and their
+  pairing and authorization dialogs reachable on Linux so this desktop can
+  authorize outbound control of another enrolled device. Upstream connection
+  state and account authorization still apply.
+- Refreshes the remote Connections settings state every 5 seconds and
+  immediately after focus, visibility, online, or resume signals.
+- Extends the current upstream event-discovery queue to buffer late
+  `turn/started`, `item/started`, `item/completed`, and `turn/completed` notifications for an unknown conversation, hydrates that
+  conversation once, and replays the queue in order after hydration. A
+  completed item is also restored when its local started state was absent.
+  The upstream request queue, notification timestamps, automation capability,
+  turn merge policy, retry, and discard lifecycle remain intact.
+- Keeps the current abortable Remote status subscriptions and their disposable
+  cleanup; skips the initial status RPC for Linux Remote SSH and outbound-control
+  hosts while preserving local-host reads and notification delivery.
+- Recovers stale remote terminal status when `waitingOnUserInput` remains active
+  after the matching input request has already cleared.
+- Keeps local Linux Remote turns on `summary = "none"` unless a turn explicitly
+  requests a reasoning summary, preventing Desktop's rollout gate from adding
+  repeated English reasoning titles to the mobile transcript. Outside local
+  Linux durable turns, it preserves upstream Aeon and rollout summary overrides.
+- Preserves the official Chrome Browser Use client. Upstream now routes browser
+  RPCs through its browser service and owns backend eligibility and preferences;
+  the retired client allowlist workaround is no longer staged.
+- Persists the private key material at
+  `~/.config/codex-desktop/remote-control-device-keys/remote-control-device-keys-v1.json`
+  with `0600` file permissions inside a dedicated `0700` directory. Updates are
+  serialized with a safely resolved `flock`/`sh` helper, including migrations
+  triggered by reading or signing a key. A replacement fsyncs its temporary
+  file before an atomic rename; the rename is the commit point and is followed
+  by a best-effort directory fsync. If that final fsync fails, the committed
+  replacement remains in use and a warning reports that crash durability was
+  not confirmed. Unsafe ownership, permissions, file types, schema, or size
+  are rejected. An existing key file at the previous location is moved into the
+  private directory on first use.
+- Encrypts private key material with Electron `safeStorage` when the Linux
+  desktop exposes GNOME Secret Service/libsecret or KWallet. The hardened JSON
+  store keeps only public metadata and a base64 ciphertext in that mode.
+- Records the selected storage backend (`gnome_libsecret`, `kwallet`,
+  `kwallet5`, or `kwallet6`) in the key metadata. Electron's `basic_text`
+  backend is deliberately not treated as a keychain because it does not provide
+  OS-protected storage.
+- If no usable keychain is available, creation falls back to the existing
+  file-backed PEM protected by `0600` permissions and emits a warning. This is
+  a compatibility fallback, not equivalent protection to a desktop keychain or
+  macOS Secure Enclave.
+- Existing file-backed PEM records migrate to `safeStorage` on first read when
+  a usable backend is available. Encryption and pre-rename write failures leave
+  the original file intact; a post-rename directory-fsync warning does not roll
+  back the already committed replacement.
+- Preserves `remote_control = true` / `features.remote_control = true` in the
+  local Codex config instead of letting upstream strip it before app-server
+  startup.
+- Starts the native Desktop app-server with `--remote-control`, or starts
+  `codex app-server proxy` when a declarative service owns the control socket.
+  The proxy forwards the complete Desktop RPC stream instead of splitting
+  enablement, pairing, status, and conversation RPCs between two processes.
+- Updates Remote settings and mobile setup copy so the experimental Linux flow
+  is not described as Mac-only.
+- Declaratively stages `.codex-linux/cold-start.d/remote-mobile-control`, a
+  feature-owned cold-start hook that starts the app-server daemon with `remote-control start`
+  through the official Codex executable bundled in the Linux package. It does
+  not download or install another CLI. Upstream retains its single-instance
+  lifecycle.
+
+## Control topology boundaries
+
+This feature touches three different control paths. They must stay independent:
+
+- `mobile-host`: a mobile client controls this Linux installation. This owns the
+  local remote-control runtime, host enablement, and mobile conversation state.
+- `outbound-control`: this Desktop controls an enrolled remote-control host. This
+  owns client enrollment, connection discovery, and the `Control other devices`
+  flow.
+- `remote-ssh`: this Desktop manages a Remote SSH host. It shares part of the
+  Connections UI but not remote-control enrollment or status RPCs.
+- `shared-boundary`: code that selects or isolates two or more paths. A boundary
+  patch must not enable one topology as a side effect of another.
+
+The current patch ownership is explicit below. The test suite requires every
+feature descriptor to appear exactly once in this table.
+
+| Descriptor | Primary responsibility | Contract |
+| --- | --- | --- |
+| `linux-remote-control-device-key` | `outbound-control` | Provides the client key used to enroll this Desktop against another remote-control host. |
+| `linux-remote-control-client-revocation-recovery` | `outbound-control` | Clears revoked client material before re-enrollment. |
+| `linux-remote-mobile-app-server-remote-control` | `mobile-host` | Starts a native Desktop-owned app-server or proxies Desktop RPCs to a declarative owner. |
+| `linux-remote-control-load-gate` | `outbound-control` | Allows remote-control environments to load in Connections. |
+| `linux-remote-control-feature-sync` | `shared-boundary` | Enables `remote_control` in the main-process experimental feature sync only for the local app server and excludes Remote SSH, WSL, and cloud hosts. |
+| `linux-remote-control-visibility` | `outbound-control` | Exposes remote-control Connections UI when the server permits it. |
+| `linux-remote-control-copy` | `shared-boundary` | Rewrites Linux copy shared by host setup and outbound Connections. |
+| `linux-remote-control-settings-ux` | `shared-boundary` | Adapts the shared Connections tab selector used by navigation and settings, without changing connection eligibility, account authorization, or reviving the retired upstream SSH installer. |
+| `linux-remote-control-client-revoke-setup-reset` | `mobile-host` | Resets this host's mobile setup state (the `codex-mobile-has-connected-device` application state) only after the last external controller is removed. |
+| `linux-remote-connections-refresh` | `shared-boundary` | Refreshes the shared Connections list without starting or enabling any host runtime. |
+| `linux-remote-mobile-reasoning-summary-none` | `mobile-host` | Prevents inherited or rollout-forced reasoning summaries from polluting this host's mobile transcript. |
+| `linux-remote-mobile-conversation-hydration` | `mobile-host` | Extends upstream's hydration queue to recover unknown local conversations from ordered turn and item notifications. |
+| `linux-remote-terminal-status-recovery` | `mobile-host` | Reconciles stale mobile terminal state with actual pending requests. |
+| `linux-remote-control-status-read-guard` | `shared-boundary` | Sends `remoteControl/status/read` only to the local host, never Remote SSH or remote-control environment hosts. |
+| `linux-remote-control-status-wait` | `shared-boundary` | Gives the selected host a Linux-specific connection convergence window without changing host ownership. |
+| `linux-remote-control-enable-for-host-params` | `shared-boundary` | Uses the current enable/disable RPC parameter contract without choosing which host is targeted. |
+| `linux-remote-control-enablement-bridge` | `shared-boundary` | Enables the current outbound remote-connections service on Linux without changing its service-owned auto-connect choices. |
+| `linux-remote-control-auto-connect-contract` | `outbound-control` | Validates the unique upstream service and settings caller that preserve an explicit auto-connect choice. |
+| `linux-remote-mobile-active-status` | `mobile-host` | Derives mobile active state from the local thread runtime. |
+
+The official webview is an rspack build whose app code lives in lazily loaded
+`webview/assets/async/<id>.<hash>.js` chunks. Webview descriptors select their
+chunks by stable strings (Statsig gate ids, RPC methods, log messages, i18n
+ids), never by file name. Modules that rspack duplicates into several chunks
+(the visibility owner and the host toggle request) are patched in every copy.
+Injected helpers are declared inside the owning module factory and reach other
+modules only through that module's own import bindings.
+
+The current upstream Connections bundle explicitly returns no action for
+`install-codex`. The settings descriptor preserves that contract; it does not
+reintroduce the retired Remote SSH installer or enable remote-control on an SSH
+host.
+
+Feature-owned surfaces outside the descriptor array are also topology-scoped:
+
+| Surface | Primary responsibility | Contract |
+| --- | --- | --- |
+| `feature.json` resources | `mobile-host` | Declaratively stages and tracks the cold-start hook with its executable mode. |
+| `stage.sh` | `mobile-host` | Stages host ownership markers while preserving official single-instance and browser routing. |
+| `cold-start-hook.sh` | `mobile-host` | Elects one local remote-control runtime owner and starts only the bundled official Codex fallback. |
+| Nix `codex-remote-control.service` | `mobile-host` | Replaces the bundled-process fallback with one declarative local app-server owner. |
+
+The app-server has exactly one Remote Control owner in either supported
+topology:
+
+```text
+Native: Desktop -> codex app-server --remote-control
+Nix:    Desktop -> codex app-server proxy --sock <owner socket>
+               -> Unix control socket -> systemd app-server --remote-control
+```
+
+Desktop's Owl utility process launches the local server from
+`.vite/build/app-server-host.js`. The launch descriptor and Desktop ownership
+marker both validate this bundle. The main-process argument builder remains
+unchanged for one-shot startup checks. An absent or drifted utility-host launch
+contract rejects a build with this feature enabled.
+
+Upstream owns Desktop's single-instance lifecycle. In the Nix topology, Desktop
+proxies to the same declarative owner. The selected CLI must provide
+`codex app-server proxy` and use a control-socket transport compatible with
+Desktop's stdio protocol. Validate an explicit CLI override against that
+contract.
+
+The main RPC boundaries are:
+
+- local host: `remoteControl/enable`, `remoteControl/disable`,
+  `remoteControl/pairing/start`, `remoteControl/status/read`, and
+  `remoteControl/status/changed`;
+- outbound Connections: the current `remoteConnections` service methods
+  `setRemoteControlEnabled`, `refreshRemoteControl`, and `setAutoConnect`;
+- shared host routing: `set-experimental-feature-enablement-for-host`
+  and `refresh-remote-connections`.
+
+Remote mobile daemon requirement:
+
+The hook uses `$CODEX_LINUX_APP_DIR/resources/codex`, which comes directly from
+the verified official Linux package. It never downloads a second CLI, creates a
+`~/.local/bin/codex` link, or changes the user's shell `PATH`. The hook is
+launched best-effort in the background by the generic launcher hook runner.
+When the system `timeout` command is available, the start path is capped by
+`CODEX_REMOTE_CONTROL_DAEMON_AUTOSTART_TIMEOUT_SECONDS` (default `30`), so
+Desktop cold start is not blocked by a stalled daemon. When `timeout` is
+unavailable, the hook continues the start path in a background subprocess. Hook
+output is written to the launcher log.
+
+On NixOS, prefer the flake's Home Manager module instead of the launcher hook:
+
+```nix
+{
+  imports = [
+    inputs.codex-desktop-linux.homeManagerModules.default
+  ];
+
+  programs.codexDesktopLinux = {
+    enable = true;
+    computerUseUi.enable = true;
+    remoteMobileControl.enable = true;
+    remoteControl.enable = true;
+  };
+}
+```
+
+The module installs the remote-mobile package variant and manages
+`codex-remote-control.service` as a user systemd unit running
+`codex app-server --remote-control --listen unix://`. It sets
+`CODEX_REMOTE_CONTROL_APP_SERVER_MODE=proxy`, so the app-server child spawned
+by Desktop runs `codex app-server proxy` and forwards its complete stdio RPC
+stream to the service's Unix control socket. The companion
+`CODEX_REMOTE_CONTROL_APP_SERVER_PROXY_SOCKET` value keeps the proxy aligned
+with the service when `codexHome` or `listen` is customized. Only `unix://` and
+absolute `unix:///path` listeners are supported. The module also sets
+`CODEX_REMOTE_CONTROL_DAEMON_AUTOSTART_DISABLED=1` by default so the launcher
+does not start a second bundled daemon process.
+
+If the service or socket is unavailable, the Desktop proxy fails visibly; it
+does not fall back to launching another Desktop-owned app-server. Fix the user
+service or its shared CLI state instead of creating a competing owner.
+
+At cold start, an active, enabled, or otherwise installed systemd user unit is
+the remote-control runtime owner. Without that unit, the launcher defers to an
+explicit autostart disablement, then to a valid Desktop app-server marker, and
+uses the bundled official Codex runtime only as the final fallback. The selected
+owner is written to the launcher log.
+
+When Desktop owns remote-control, the hook cleans stale PID records from both
+upstream daemon namespaces under `$CODEX_HOME/app-server-daemon`.
+[Codex 0.162.1 selects the names by managed installation path](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/app-server-daemon/src/lib.rs#L334):
+`packages/standalone` uses `app-server.pid` and `app-server-updater.pid`; other
+locations, including `packages/app-server-daemon`, use `daemon.pid` and
+`daemon-updater.pid`. Both namespaces remain valid. Records whose PID is still
+alive are preserved.
+
+To test a specific daemon binary without changing the interactive CLI, set:
+
+```bash
+CODEX_REMOTE_CONTROL_CODEX_PATH=/path/to/codex
+```
+
+KDE Plasma smoke check:
+
+Linux Computer Use is optional for remote chats, prompts, approvals, and result
+review. Enable `computer-use-linux` separately only when remote tasks need to
+operate desktop applications. For that additional capability on Plasma/Wayland,
+verify that the KWin backend is ready after building or installing the package:
+
+```bash
+./codex-app/resources/plugins/openai-bundled/plugins/unified-computer-use/bin/codex-computer-use-linux doctor
+./codex-app/resources/plugins/openai-bundled/plugins/unified-computer-use/bin/codex-computer-use-linux windows
+```
+
+The doctor report should show the KWin window backend, XDG Desktop Portal, and
+input checks as ready. The windows report should return `"backend": "kwin"` with
+a non-empty `windows` list.
+
+Known risks:
+
+- This is not equivalent to macOS Secure Enclave-backed storage. Private key
+  material is protected by the desktop keychain when available; the
+  `file_0600` fallback is protected only by ordinary user file permissions.
+- OpenAI may still reject Linux host enrollment or outbound authorization
+  server-side. This feature only removes local macOS-only blockers in the
+  repackaged app.
+- Treat this as experimental account-level remote-control plumbing.
+
+Keychain diagnostics:
+
+- Inspect the `storageBackend` and `detectedBackend` fields in
+  `remote-control-device-keys-v1.json` without sharing the private values.
+- `storageBackend` set to `gnome_libsecret` or `kwallet*` means the private key
+  is stored as Electron `safeStorage` ciphertext.
+- `storageBackend` set to `file_0600` means the session had no usable keychain,
+  selected `basic_text`, or was running without Electron safe storage. The
+  launcher log contains a warning with the detected backend but never logs key
+  material, ciphertext, signatures, or tokens.
+
+Run the feature tests with:
+
+```bash
+node --test linux-features/remote-mobile-control/test.js
+```
+
+## Catalog subfeatures
+
+The community feature catalog lists these user-facing capabilities separately:
+
+- **Mobile Remote host** (`mobile-host`): Adapt this Linux installation for experimental mobile Remote hosting, subject to account and pairing requirements.
+- **Control other devices** (`outbound-control`): Expose outbound Remote enrollment and connection discovery without bypassing account authorization.
+
+These declarations use `enabledWhen: "parent"`: all are included whenever this
+feature is built. They add no independent configuration switches and do not
+report runtime activation, permissions, external dependencies or backend health.

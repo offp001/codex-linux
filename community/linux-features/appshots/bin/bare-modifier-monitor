@@ -1,0 +1,319 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+key=""
+trigger_mode="press"
+release_modifiers=""
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --key)
+            shift
+            key="${1:-}"
+            [ -n "$key" ] || {
+                echo "missing --key value" >&2
+                exit 2
+            }
+            ;;
+        --immediate)
+            trigger_mode="press"
+            ;;
+        --trigger-on-release)
+            trigger_mode="release"
+            ;;
+        --request-permission)
+            exit 0
+            ;;
+        --release-modifiers)
+            shift
+            release_modifiers="${1:-}"
+            ;;
+        *)
+            if [ -z "$key" ] && [[ "$1" != -* ]]; then
+                key="$1"
+            else
+                echo "unknown bare modifier monitor argument '$1'" >&2
+                exit 2
+            fi
+            ;;
+    esac
+    shift
+done
+
+normalize_key() {
+    printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -d ' _-'
+}
+
+select_keys() {
+    case "$(normalize_key "$1")" in
+        doubleshift|shift+shift|leftshift+rightshift)
+            printf '%s\t%s\n' "Shift_L Shift_R" "50 62"
+            ;;
+        doublealt|doubleoption|alt+alt|option+option|leftalt+rightalt|leftoption+rightoption)
+            printf '%s\t%s\n' "Alt_L Alt_R Meta_L Meta_R ISO_Level3_Shift" "64 108"
+            ;;
+        doublesuper|doublecommand|doublemeta|super+super|command+command|meta+meta|leftsuper+rightsuper|leftcommand+rightcommand|leftmeta+rightmeta)
+            printf '%s\t%s\n' "Super_L Super_R Meta_L Meta_R Hyper_L Hyper_R" "133 134"
+            ;;
+        doublecontrol|doublectrl|control+control|ctrl+ctrl|leftcontrol+rightcontrol|leftctrl+rightctrl)
+            printf '%s\t%s\n' "Control_L Control_R" "37 105"
+            ;;
+        *)
+            echo "unsupported bare modifier hotkey '$1'" >&2
+            exit 2
+            ;;
+    esac
+}
+
+find_keycodes() {
+    local symbols="$1"
+    local fallbacks="$2"
+    local symbol
+    local code
+    local codes=""
+
+    for symbol in $symbols; do
+        code="$(
+            awk -v symbol="$symbol" '
+                $1 == "keycode" {
+                    for (i = 4; i <= NF; i++) {
+                        if ($i == symbol) {
+                            print $2
+                            exit
+                        }
+                    }
+                }
+            ' <<<"${xmodmap_output:-}"
+        )"
+        if [ -n "$code" ]; then
+            codes="$codes $code"
+        fi
+    done
+
+    for code in $fallbacks; do
+        codes="$codes $code"
+    done
+
+    printf '%s\n' "$codes" | tr ' ' '\n' | awk 'NF && !seen[$1]++' | tr '\n' ' '
+}
+
+if [ -n "$release_modifiers" ]; then
+    echo "up"
+    exit 0
+fi
+
+[ -n "$key" ] || {
+    echo "missing --key" >&2
+    exit 2
+}
+
+if [ -z "${DISPLAY:-}" ] || ! command -v xinput >/dev/null 2>&1; then
+    echo "permission-denied"
+    exit 1
+fi
+
+parent_pid="$PPID"
+monitor_pid=""
+preflight_pid=""
+event_fd=""
+stdbuf_dir=""
+cleanup_started=0
+
+cleanup() {
+    [ "$cleanup_started" -eq 0 ] || return
+    cleanup_started=1
+
+    if [ -n "$preflight_pid" ]; then
+        kill -KILL "$preflight_pid" >/dev/null 2>&1 || true
+        wait "$preflight_pid" >/dev/null 2>&1 || true
+    fi
+
+    if [ -n "$monitor_pid" ]; then
+        kill "$monitor_pid" >/dev/null 2>&1 || true
+        sleep 0.05
+        kill -KILL "$monitor_pid" >/dev/null 2>&1 || true
+        wait "$monitor_pid" >/dev/null 2>&1 || true
+    fi
+
+    # Only the directory this script made.
+    case "$stdbuf_dir" in
+        */codex-appshots-stdbuf.??????) rm -rf -- "$stdbuf_dir" 2>/dev/null || true ;;
+    esac
+}
+trap cleanup EXIT
+trap 'exit 143' INT TERM
+
+# xinput test-xi2 fails at once when the X server is unreachable or has no
+# XInput 2, but how soon that exit shows depends on load, so the check after
+# starting the stream below can miss it. xinput --version opens the display
+# and reads the server's XInput version, the same preconditions. It is awaited
+# for as long as the server takes, as the stream itself would wait for it (an
+# Xwayland started on demand can take a while), but it runs in the background
+# so that SIGTERM and the parent's exit still end the monitor, and cleanup
+# ends the probe with it. It is a process substitution, not a coprocess: bash
+# drops a coprocess's descriptor once it exits, and a fast answer can exit
+# before the read.
+exec {preflight_fd}< <(exec xinput --version 2>/dev/null)
+preflight_pid="$!"
+xinput_version_output=""
+partial=""
+while :; do
+    line=""
+    read_status=0
+    IFS= read -r -t 1 -u "$preflight_fd" line || read_status=$?
+    if [ "$read_status" -eq 0 ]; then
+        xinput_version_output+="$partial$line"$'\n'
+        partial=""
+    elif [ "$read_status" -gt 128 ]; then
+        # No full line yet. Keep what arrived, and wait on while the parent lives.
+        partial+="$line"
+        kill -0 "$parent_pid" >/dev/null 2>&1 || exit 1
+    else
+        xinput_version_output+="$partial$line"
+        break
+    fi
+done
+exec {preflight_fd}<&-
+preflight_status=0
+wait "$preflight_pid" || preflight_status=$?
+preflight_pid=""
+[ "$preflight_status" -eq 0 ] || xinput_version_output=""
+server_xi_version="${xinput_version_output##*XI version on server: }"
+case "$server_xi_version" in
+    [2-9].*|[1-9][0-9]*.*) ;;
+    *)
+        echo "permission-denied"
+        exit 1
+        ;;
+esac
+
+xmodmap_output="$(xmodmap -pke 2>/dev/null || true)"
+IFS=$'\t' read -r key_symbols fallback_codes < <(select_keys "$key")
+key_codes="$(find_keycodes "$key_symbols" "$fallback_codes")"
+double_tap_ms="${CODEX_BARE_MODIFIER_DOUBLE_TAP_MS:-500}"
+
+if [ -z "$key_codes" ]; then
+    echo "modifier key did not resolve to any keycodes" >&2
+    exit 1
+fi
+
+is_target_keycode() {
+    local candidate="$1"
+    local code
+
+    for code in $key_codes; do
+        [ "$candidate" = "$code" ] && return 0
+    done
+    return 1
+}
+
+now_ms() {
+    local epoch_nanoseconds
+
+    epoch_nanoseconds="$(date +%s%N)"
+    printf '%s\n' "$((10#$epoch_nanoseconds / 1000000))"
+}
+
+last_tap_ms=0
+last_tap_code=""
+active=0
+
+# uutils stdbuf makes a temporary directory in TMPDIR and then execs its
+# command, so nothing removes it (uutils/coreutils#13939). Give it a directory
+# this script removes on exit. GNU stdbuf writes nothing there.
+start_xinput() {
+    if command -v stdbuf >/dev/null 2>&1; then
+        [ -z "$stdbuf_dir" ] || export TMPDIR="$stdbuf_dir"
+        exec stdbuf -oL xinput test-xi2 --root 2>/dev/null
+    fi
+    exec xinput test-xi2 --root 2>/dev/null
+}
+
+if command -v stdbuf >/dev/null 2>&1; then
+    stdbuf_dir="$(mktemp -d "${TMPDIR:-/tmp}/codex-appshots-stdbuf.XXXXXX" 2>/dev/null)" || stdbuf_dir=""
+fi
+coproc APPSHOT_XINPUT { start_xinput; }
+# Bash unsets these variables once the producer exits, which a stream that
+# fails at once can do before the next line runs. That stream already died.
+monitor_pid="${APPSHOT_XINPUT_PID:-}"
+event_fd="${APPSHOT_XINPUT[0]:-}"
+if [ -z "$monitor_pid" ] || [ -z "$event_fd" ]; then
+    echo "permission-denied"
+    exit 1
+fi
+
+sleep 0.1
+if ! kill -0 "$monitor_pid" >/dev/null 2>&1; then
+    monitor_status=0
+    wait "$monitor_pid" || monitor_status=$?
+    monitor_pid=""
+    [ "$monitor_status" -ne 0 ] || monitor_status=1
+    echo "permission-denied"
+    exit "$monitor_status"
+fi
+
+echo "ready"
+
+pending=""
+while kill -0 "$parent_pid" >/dev/null 2>&1 && kill -0 "$monitor_pid" >/dev/null 2>&1; do
+    if ! IFS= read -r -t 1 -u "$event_fd" line; then
+        continue
+    fi
+
+    case "$line" in
+        *"(RawKeyPress)")
+            pending="press"
+            continue
+            ;;
+        *"(RawKeyRelease)")
+            pending="release"
+            continue
+            ;;
+        EVENT\ type*)
+            pending=""
+            continue
+            ;;
+    esac
+
+    [ -n "$pending" ] || continue
+    set -- $line
+    [ "${1:-}" = "detail:" ] || continue
+    code="${2:-}"
+    action="$pending"
+    pending=""
+    code="${code//[[:space:]]/}"
+    [ -n "$code" ] || continue
+
+    if ! is_target_keycode "$code"; then
+        if [ "$action" = "press" ]; then
+            last_tap_ms=0
+            last_tap_code=""
+        fi
+        continue
+    fi
+
+    if [ "$action" = "press" ]; then
+        current_ms="$(now_ms)"
+        elapsed_ms=$((current_ms - last_tap_ms))
+        if [ "$last_tap_ms" -gt 0 ] && [ "$elapsed_ms" -le "$double_tap_ms" ] && [ "$code" != "$last_tap_code" ]; then
+            active=1
+            last_tap_ms=0
+            last_tap_code=""
+            if [ "$trigger_mode" = "press" ]; then
+                echo "down"
+            fi
+        else
+            last_tap_ms="$current_ms"
+            last_tap_code="$code"
+        fi
+        continue
+    fi
+
+    if [ "$action" = "release" ] && [ "$active" -eq 1 ]; then
+        if [ "$trigger_mode" = "release" ]; then
+            echo "down"
+        fi
+        echo "up"
+        active=0
+    fi
+done

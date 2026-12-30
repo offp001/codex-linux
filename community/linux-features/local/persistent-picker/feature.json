@@ -1,0 +1,7 @@
+{
+  "id": "persistent-picker",
+  "title": "Persistent picker",
+  "description": "Keep the usage notice visible for Persistent and describe the native infinity control.",
+  "defaultEnabled": false,
+  "entrypoints": {"patchDescriptors": "./patch.js"}
+}

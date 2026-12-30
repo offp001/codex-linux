@@ -1,0 +1,9 @@
+{
+  "id": "chatgpt-sidebar-separate-history",
+  "title": "Separate ChatGPT Sidebar History",
+  "description": "Show only ChatGPT conversations in the ChatGPT product sidebar; Codex Work stays in the Codex sidebar.",
+  "defaultEnabled": false,
+  "entrypoints": {
+    "patchDescriptors": "./patch.js"
+  }
+}
