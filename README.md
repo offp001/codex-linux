@@ -2,6 +2,8 @@
 
 Build a single executable for the Codex desktop app on Linux. The launcher registers CodexN in the applications menu and uses the existing Codex profile, including its language preference, chats and skills.
 
+**Even Skydive, Persistent effort, faster mode works**
+
 This is an independent community project. The repository contains the build scripts, Linux integration code and tests. The build downloads the desktop runtime and verifies it against signed upstream package metadata. The resulting executable is an unofficial build.
 
 ## Build
